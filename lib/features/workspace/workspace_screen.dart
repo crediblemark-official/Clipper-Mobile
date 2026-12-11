@@ -3,11 +3,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:video_player/video_player.dart';
 import '../../core/providers/clipper_provider.dart';
+import '../../core/providers/clipper_state.dart';
 import '../../core/models/video_source.dart';
 import '../../core/models/video_segment.dart';
-import '../../core/models/subtitle_preset.dart';
 import '../../core/theme/app_theme.dart';
 import '../export/export_screen.dart';
+import 'widgets/reanalyze_dialog.dart';
+import 'widgets/workspace_render_bar.dart';
+import 'widgets/workspace_subtitle_tab.dart';
 
 class WorkspaceScreen extends ConsumerStatefulWidget {
   const WorkspaceScreen({super.key});
@@ -98,6 +101,72 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     await notifier.renderAllSegments();
   }
 
+  Future<void> _showEditTranscriptDialog(
+    BuildContext context,
+    VideoSegment seg,
+  ) async {
+    final controller = TextEditingController(text: seg.transcript);
+    final saved = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetCtx) => Padding(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          16,
+          16,
+          MediaQuery.of(sheetCtx).viewInsets.bottom + 16,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Edit Teks Subtitle',
+              style: Theme.of(sheetCtx).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Perbaiki kata yang kurang tepat sebelum di-render ke video.',
+              style: Theme.of(sheetCtx).textTheme.bodyMedium,
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              maxLines: 5,
+              autofocus: true,
+              decoration: const InputDecoration(
+                hintText: 'Masukkan teks subtitle segmen...',
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: () => Navigator.pop(sheetCtx),
+                  child: const Text('Batal'),
+                ),
+                const SizedBox(width: 8),
+                ElevatedButton(
+                  onPressed: () =>
+                      Navigator.pop(sheetCtx, controller.text.trim()),
+                  child: const Text('Simpan'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+    controller.dispose();
+    if (saved != null && saved.isNotEmpty) {
+      ref
+          .read(clipperProvider.notifier)
+          .updateSegmentTranscript(seg.id, saved);
+    }
+  }
+
   /// Re-runs the highlight pipeline (NLP + local LLM grading) on the cached
   /// transcript, showing a modal progress dialog while it works.
   Future<void> _startReanalyze() async {
@@ -108,7 +177,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => const _ReanalyzeDialog(),
+      builder: (_) => const ReanalyzeDialog(),
     );
 
     await notifier.reanalyzeSegments();
@@ -636,7 +705,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
                                                 ).textTheme.titleLarge,
                                               ),
                                               Text(
-                                                'Pipeline: Whisper AI → LLM Lokal (Qwen 2.5)',
+                                                'Pipeline: Whisper AI → LLM Lokal (Qwen 3)',
                                                 style: TextStyle(
                                                   color: context
                                                       .appColors
@@ -645,6 +714,19 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
                                                 ),
                                               ),
                                             ],
+                                          ),
+                                        ),
+                                        IconButton(
+                                          tooltip: 'Tambah Klip Manual',
+                                          onPressed: () {
+                                            HapticFeedback.selectionClick();
+                                            ref
+                                                .read(clipperProvider.notifier)
+                                                .addManualSegment();
+                                          },
+                                          icon: const Icon(
+                                            Icons.add_circle_outline_rounded,
+                                            color: AppTheme.primaryGold,
                                           ),
                                         ),
                                         OutlinedButton.icon(
@@ -818,7 +900,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
                                                     ),
                                                     Builder(
                                                       builder: (context) {
-                                                        final maxVal = (seg.endTime.inSeconds - 1)
+                                                        final maxVal = (seg.endTime.inSeconds - 5)
                                                             .toDouble()
                                                             .clamp(1.0, 99999.0);
                                                         final currentVal = seg
@@ -826,7 +908,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
                                                             .inSeconds
                                                             .toDouble()
                                                             .clamp(0.0, maxVal);
-                                                        if (seg.endTime.inSeconds <= 1) {
+                                                        if (seg.endTime.inSeconds <= 5) {
                                                           return const SizedBox.shrink();
                                                         }
                                                         return Slider(
@@ -854,36 +936,129 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
                                                         );
                                                       },
                                                     ),
+                                                    Row(
+                                                      children: [
+                                                        const Text(
+                                                          'Fine-Tune Waktu Selesai (End):',
+                                                          style: TextStyle(
+                                                            fontSize: 12,
+                                                            fontWeight:
+                                                                FontWeight.w600,
+                                                          ),
+                                                        ),
+                                                        const Spacer(),
+                                                        Text(
+                                                          seg.formatDuration(
+                                                            seg.endTime,
+                                                          ),
+                                                          style:
+                                                              const TextStyle(
+                                                                color: AppTheme
+                                                                    .accentGold,
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .bold,
+                                                              ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                    Builder(
+                                                      builder: (context) {
+                                                        final totalSec =
+                                                            (state.currentSource?.duration.inSeconds ??
+                                                                    seg.endTime.inSeconds)
+                                                                .clamp(1, 99999);
+                                                        final minEnd =
+                                                            (seg.startTime.inSeconds + 5)
+                                                                .toDouble()
+                                                                .clamp(1.0, totalSec.toDouble());
+                                                        final maxEnd =
+                                                            (seg.startTime.inSeconds + 60)
+                                                                .toDouble()
+                                                                .clamp(minEnd, totalSec.toDouble());
+                                                        final currentEnd = seg
+                                                            .endTime
+                                                            .inSeconds
+                                                            .toDouble()
+                                                            .clamp(minEnd, maxEnd);
+                                                        if (maxEnd <= minEnd) {
+                                                          return const SizedBox.shrink();
+                                                        }
+                                                        return Slider(
+                                                          value: currentEnd,
+                                                          min: minEnd,
+                                                          max: maxEnd,
+                                                          activeColor: AppTheme
+                                                              .primaryGold,
+                                                          onChanged: (val) {
+                                                            ref
+                                                                .read(
+                                                                  clipperProvider
+                                                                      .notifier,
+                                                                )
+                                                                .updateSegment(
+                                                                  seg.copyWith(
+                                                                    endTime: Duration(
+                                                                      seconds: val
+                                                                          .toInt(),
+                                                                    ),
+                                                                  ),
+                                                                );
+                                                          },
+                                                        );
+                                                      },
+                                                    ),
                                                   ],
 
-                                                  Align(
-                                                    alignment:
-                                                        Alignment.centerRight,
-                                                    child: TextButton.icon(
-                                                      onPressed: () {
-                                                        ref
-                                                            .read(
-                                                              clipperProvider
-                                                                  .notifier,
-                                                            )
-                                                            .deleteSegment(
-                                                              seg.id,
-                                                            );
-                                                      },
-                                                      icon: const Icon(
-                                                        Icons.delete_outline,
-                                                        color: Colors.redAccent,
-                                                        size: 18,
-                                                      ),
-                                                      label: const Text(
-                                                        'Hapus Segmen Ini',
-                                                        style: TextStyle(
-                                                          color:
-                                                              Colors.redAccent,
-                                                          fontSize: 12,
+                                                  Row(
+                                                    mainAxisAlignment:
+                                                        MainAxisAlignment.spaceBetween,
+                                                    children: [
+                                                      TextButton.icon(
+                                                        onPressed: () =>
+                                                            _showEditTranscriptDialog(
+                                                              context,
+                                                              seg,
+                                                            ),
+                                                        icon: const Icon(
+                                                          Icons.subtitles_outlined,
+                                                          color: AppTheme.primaryGold,
+                                                          size: 18,
+                                                        ),
+                                                        label: const Text(
+                                                          'Edit Subtitle',
+                                                          style: TextStyle(
+                                                            color: AppTheme.primaryGold,
+                                                            fontSize: 12,
+                                                          ),
                                                         ),
                                                       ),
-                                                    ),
+                                                      TextButton.icon(
+                                                        onPressed: () {
+                                                          ref
+                                                              .read(
+                                                                clipperProvider
+                                                                    .notifier,
+                                                              )
+                                                              .deleteSegment(
+                                                                seg.id,
+                                                              );
+                                                        },
+                                                        icon: const Icon(
+                                                          Icons.delete_outline,
+                                                          color: Colors.redAccent,
+                                                          size: 18,
+                                                        ),
+                                                        label: const Text(
+                                                          'Hapus Segmen Ini',
+                                                          style: TextStyle(
+                                                            color:
+                                                                Colors.redAccent,
+                                                            fontSize: 12,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ],
                                                   ),
                                                 ],
                                               ),
@@ -1068,125 +1243,8 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
                               ),
 
                               // Tab 3: Viral Subtitle Preset Selector & Customizer
-                              Padding(
-                                padding: const EdgeInsets.all(16.0),
-                                child: ListView(
-                                  children: [
-                                    Text(
-                                      'Pilih Preset Gaya Subtitle Viral',
-                                      style: Theme.of(
-                                        context,
-                                      ).textTheme.titleLarge,
-                                    ),
-                                    const SizedBox(height: 12),
-                                    SizedBox(
-                                      height: 100,
-                                      child: ListView.builder(
-                                        scrollDirection: Axis.horizontal,
-                                        itemCount:
-                                            SubtitlePreset.presets.length,
-                                        itemBuilder: (context, index) {
-                                          final preset =
-                                              SubtitlePreset.presets[index];
-                                          return GestureDetector(
-                                            onTap: () {
-                                              ref
-                                                  .read(
-                                                    clipperProvider.notifier,
-                                                  )
-                                                  .updateSubtitleStyle(
-                                                    preset.style,
-                                                  );
-                                            },
-                                            child: Container(
-                                              width: 130,
-                                              margin: const EdgeInsets.only(
-                                                right: 12,
-                                              ),
-                                              padding: const EdgeInsets.all(12),
-                                              decoration: BoxDecoration(
-                                                color:
-                                                    context.appColors.surface,
-                                                borderRadius:
-                                                    BorderRadius.circular(12),
-                                                border: Border.all(
-                                                  color:
-                                                      state
-                                                              .subtitleStyle
-                                                              .fontFamily ==
-                                                          preset
-                                                              .style
-                                                              .fontFamily
-                                                      ? AppTheme.accentGold
-                                                      : context
-                                                            .appColors
-                                                            .border,
-                                                  width: 2,
-                                                ),
-                                              ),
-                                              child: Column(
-                                                mainAxisAlignment:
-                                                    MainAxisAlignment.center,
-                                                children: [
-                                                  Text(
-                                                    preset.icon,
-                                                    style: const TextStyle(
-                                                      fontSize: 24,
-                                                    ),
-                                                  ),
-                                                  const SizedBox(height: 6),
-                                                  Text(
-                                                    preset.name,
-                                                    textAlign: TextAlign.center,
-                                                    style: const TextStyle(
-                                                      fontWeight:
-                                                          FontWeight.bold,
-                                                      fontSize: 12,
-                                                    ),
-                                                  ),
-                                                ],
-                                              ),
-                                            ),
-                                          );
-                                        },
-                                      ),
-                                    ),
-                                    const SizedBox(height: 16),
-                                    const Divider(),
-                                    SwitchListTile(
-                                      title: const Text(
-                                        'Otomatis Burn Subtitle',
-                                      ),
-                                      value: selectedSegment.enableSubtitles,
-                                      activeThumbColor: AppTheme.accentGold,
-                                      onChanged: (val) {
-                                        ref
-                                            .read(clipperProvider.notifier)
-                                            .updateSegment(
-                                              selectedSegment.copyWith(
-                                                enableSubtitles: val,
-                                              ),
-                                            );
-                                      },
-                                    ),
-                                    SwitchListTile(
-                                      title: const Text(
-                                        'Huruf Kapital (UPPERCASE)',
-                                      ),
-                                      value: state.subtitleStyle.isUppercase,
-                                      activeThumbColor: AppTheme.primaryGold,
-                                      onChanged: (val) {
-                                        ref
-                                            .read(clipperProvider.notifier)
-                                            .updateSubtitleStyle(
-                                              state.subtitleStyle.copyWith(
-                                                isUppercase: val,
-                                              ),
-                                            );
-                                      },
-                                    ),
-                                  ],
-                                ),
+                              WorkspaceSubtitleTab(
+                                selectedSegment: selectedSegment,
                               ),
                             ],
                           ),
@@ -1197,131 +1255,14 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
                 ),
 
                 // Bottom Render Action Button
-                Container(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-                  decoration: BoxDecoration(
-                    color: context.appColors.surface,
-                    border: Border(
-                      top: BorderSide(color: context.appColors.border),
-                    ),
-                  ),
-                  child: SafeArea(
-                    top: false,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        SizedBox(
-                          width: double.infinity,
-                          height: 48,
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              gradient: AppTheme.neonGradient,
-                              borderRadius: BorderRadius.circular(14),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: AppTheme.accentGold.withValues(
-                                    alpha: 0.4,
-                                  ),
-                                  blurRadius: 12,
-                                  offset: const Offset(0, 4),
-                                ),
-                              ],
-                            ),
-                            child: ElevatedButton.icon(
-                              onPressed: _startRender,
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.transparent,
-                                shadowColor: Colors.transparent,
-                              ),
-                              icon: const Icon(
-                                Icons.movie_creation_outlined,
-                                color: Colors.black,
-                              ),
-                              label: Text(
-                                'Render Short (9:16) - ${selectedSegment.clipDuration.inSeconds}d',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 15,
-                                  color: Colors.black,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                        if (state.segments.length > 1) ...[
-                          const SizedBox(height: 8),
-                          SizedBox(
-                            width: double.infinity,
-                            height: 40,
-                            child: OutlinedButton.icon(
-                              onPressed: _startRenderAll,
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: AppTheme.primaryGold,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(14),
-                                  side: const BorderSide(
-                                    color: AppTheme.primaryGold,
-                                  ),
-                                ),
-                              ),
-                              icon: const Icon(Icons.layers_outlined, size: 20),
-                              label: Text(
-                                'Render Semua Segmen (${state.segments.length})',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
+                WorkspaceRenderBar(
+                  selectedSegment: selectedSegment,
+                  totalSegments: state.segments.length,
+                  onRenderSelected: _startRender,
+                  onRenderAll: _startRenderAll,
                 ),
               ],
             ),
-    );
-  }
-}
-
-/// Non-dismissible modal shown while re-running the AI highlight pipeline.
-class _ReanalyzeDialog extends ConsumerWidget {
-  const _ReanalyzeDialog();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final state = ref.watch(clipperProvider);
-    return Dialog(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const CircularProgressIndicator(
-              color: AppTheme.primaryGold,
-              strokeWidth: 4,
-            ),
-            const SizedBox(height: 20),
-            Text(
-              state.statusMessage,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            if (state.analysisProgress > 0) ...[
-              const SizedBox(height: 16),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: LinearProgressIndicator(
-                  value: state.analysisProgress,
-                  minHeight: 6,
-                  backgroundColor: context.appColors.surfaceMuted,
-                  color: AppTheme.primaryGold,
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
     );
   }
 }

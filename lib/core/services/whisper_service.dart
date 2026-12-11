@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
+import 'package:ffmpeg_kit_flutter_new/return_code.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
@@ -20,9 +20,9 @@ enum WhisperModel {
   ),
   base(
     key: 'base',
-    fileName: 'ggml-base.bin',
+    fileName: 'ggml-base-q5_1.bin',
     modelUri:
-        'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin',
+        'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin',
     isBundled: false,
     assetPath: null,
   );
@@ -120,16 +120,41 @@ class WhisperService {
     }
 
     final client = http.Client();
+    final tempFile = File('${file.path}.part');
     try {
       final request = http.Request('GET', Uri.parse(model.modelUri));
       final streamed = await client.send(request);
-      final total = streamed.contentLength ?? 0;
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in streamed.stream) {
-        builder.add(chunk);
-        if (total > 0) onProgress?.call(builder.length / total);
+      if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
+        throw HttpException(
+          'Gagal mengunduh model Whisper (HTTP ${streamed.statusCode})',
+          uri: Uri.parse(model.modelUri),
+        );
       }
-      await file.writeAsBytes(builder.takeBytes(), flush: true);
+      final total = streamed.contentLength ?? 0;
+      final sink = tempFile.openWrite();
+      var received = 0;
+      try {
+        await for (final chunk in streamed.stream) {
+          sink.add(chunk);
+          received += chunk.length;
+          if (total > 0) onProgress?.call(received / total);
+        }
+        await sink.flush();
+      } finally {
+        await sink.close();
+      }
+      if (await tempFile.length() == 0) {
+        throw const FileSystemException('Berkas model Whisper kosong.');
+      }
+      if (await file.exists()) await file.delete();
+      await tempFile.rename(file.path);
+    } catch (_) {
+      if (await tempFile.exists()) {
+        try {
+          await tempFile.delete();
+        } catch (_) {}
+      }
+      rethrow;
     } finally {
       client.close();
     }
@@ -146,22 +171,30 @@ class WhisperService {
       '${tempDir.path}/audio_${DateTime.now().millisecondsSinceEpoch}.wav',
     );
 
-    try {
-      onProgress?.call(0.05);
-      await FFmpegKit.executeWithArguments([
-        '-i',
+    onProgress?.call(0.05);
+    final session = await FFmpegKit.executeWithArguments([
+      '-i',
+      videoPath,
+      '-ar',
+      '16000',
+      '-ac',
+      '1',
+      '-c:a',
+      'pcm_s16le',
+      '-y',
+      audioFile.path,
+    ]);
+    final returnCode = await session.getReturnCode();
+    if (!ReturnCode.isSuccess(returnCode) ||
+        !await audioFile.exists() ||
+        await audioFile.length() == 0) {
+      await cleanupTempAudioFile(audioFile);
+      throw FileSystemException(
+        'Gagal mengekstrak audio dari video (FFmpeg rc=$returnCode).',
         videoPath,
-        '-ar',
-        '16000',
-        '-ac',
-        '1',
-        '-c:a',
-        'pcm_s16le',
-        '-y',
-        audioFile.path,
-      ]);
-      onProgress?.call(1.0);
-    } catch (_) {}
+      );
+    }
+    onProgress?.call(1.0);
 
     return audioFile;
   }
@@ -185,7 +218,6 @@ class WhisperService {
   Future<List<WhisperWord>> transcribeLocalAudio(
     File audioFile, {
     String lang = 'auto',
-    bool speedUp = true,
     void Function(double progress)? onProgress,
   }) async {
     final modelFile = await getLocalModelFile(onProgress: onProgress);

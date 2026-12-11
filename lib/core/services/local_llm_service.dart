@@ -10,13 +10,13 @@ import 'whisper_service.dart';
 
 /// On-device LLM segment detector and grader.
 ///
-/// Directly analyzes full timestamped Whisper transcripts with Qwen 2.5
+/// Directly analyzes full timestamped Whisper transcripts with Qwen 3
 /// to identify the most engaging and viral Shorts/Reels segments (20-60s each),
 /// generating start/end bounds, viral scores, titles, and summaries.
 class LocalLlmService {
-  /// Qwen2.5-0.5B-Instruct Q4_K_M (~491 MB) - balanced size/quality tradeoff.
+  /// Qwen3-0.6B Q4_K_M (~400 MB) - lightweight, multilingual & JSON capable.
   static const String modelSource =
-      'hf://Qwen/Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_k_m.gguf';
+      'hf://unsloth/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q4_K_M.gguf';
 
   final ModelSource _source = ModelSource.parse(modelSource);
   String? _cacheDir;
@@ -60,15 +60,16 @@ Kamu adalah editor video AI profesional untuk konten viral Shorts/Reels/TikTok.
 Tugasmu adalah menganalisis transkrip percakapan video dengan stempel waktu dan memilih segmen-segmen terbaik yang paling menarik/viral.
 
 Aturan Pemilihan Segmen:
-1. Durasi tiap segmen HARUS antara 20 detik hingga maksimal 60 detik (endSec - startSec antara 20 dan 60).
-2. Pilih momen yang memiliki hook kuat, poin penting, rahasia/tips, emosi, atau ajakan interaksi.
-3. Tentukan startSec dan endSec (dalam detik angka bulat atau desimal) sesuai stempel waktu transkrip.
-4. score: angka 80-100 seberapa menarik/viral segmen ini.
-5. title: judul singkat memikat dalam bahasa Indonesia (maksimal 6 kata).
-6. summary: ringkasan 1 kalimat dalam bahasa Indonesia.
-7. transcript: teks percakapan pada segmen tersebut.
+1. Pilih 2 hingga 4 segmen terbaik yang berbeda waktunya (jangan hanya 1 segmen jika transkrip cukup panjang).
+2. Durasi tiap segmen HARUS antara 20 detik hingga maksimal 60 detik (endSec - startSec antara 20 dan 60).
+3. Pilih momen yang memiliki hook kuat, poin penting, rahasia/tips, emosi, atau ajakan interaksi.
+4. Tentukan startSec dan endSec (dalam detik angka bulat atau desimal) sesuai stempel waktu transkrip.
+5. score: angka 80-100 seberapa menarik/viral segmen ini.
+6. title: judul singkat memikat dalam bahasa Indonesia (maksimal 6 kata).
+7. summary: ringkasan 1 kalimat dalam bahasa Indonesia.
+8. transcript: teks percakapan pada segmen tersebut.
 Balas HANYA dengan JSON valid berbentuk:
-{"segments": [{"startSec": 10, "endSec": 45, "score": 95, "title": "Judul Menarik", "summary": "Ringkasan segmen.", "transcript": "Teks percakapan..."}]} tanpa teks pengantar lainnya.''';
+{"segments": [{"startSec": 10, "endSec": 45, "score": 95, "title": "Judul Menarik Pertama", "summary": "Ringkasan segmen 1.", "transcript": "Teks percakapan 1..."}, {"startSec": 90, "endSec": 135, "score": 91, "title": "Judul Menarik Kedua", "summary": "Ringkasan segmen 2.", "transcript": "Teks percakapan 2..."}]} tanpa teks pengantar lainnya.''';
 
   LlamaEngine? _engine;
 
@@ -106,36 +107,117 @@ Balas HANYA dengan JSON valid berbentuk:
       if (!isModelLoaded) return const [];
 
       final formattedTranscript = _formatTimestampedTranscript(words);
+      final chunks = chunkTranscriptLines(formattedTranscript);
       final totalSec = max(1, videoDuration.inSeconds);
+      final allSegments = <VideoSegment>[];
 
-      final messages = [
-        LlamaChatMessage.fromText(
-          role: LlamaChatRole.system,
-          text: _systemPrompt,
-        ),
-        LlamaChatMessage.fromText(
-          role: LlamaChatRole.user,
-          text: _buildUserPrompt(videoTitle, totalSec, formattedTranscript),
-        ),
-      ];
+      for (var c = 0; c < chunks.length; c++) {
+        onProgress?.call(c / chunks.length);
+        final messages = [
+          LlamaChatMessage.fromText(
+            role: LlamaChatRole.system,
+            text: _systemPrompt,
+          ),
+          LlamaChatMessage.fromText(
+            role: LlamaChatRole.user,
+            text: _buildUserPrompt(videoTitle, totalSec, chunks[c]),
+          ),
+        ];
 
-      final result = await _engine!.createStructuredJson<Map<String, dynamic>>(
-        messages,
-        output: LlamaStructuredOutput.jsonObject(decoder: (json) => json),
-        params: const GenerationParams(
-          temp: 0.2,
-          topP: 0.6,
-          topK: 40,
-          seed: 42,
-          maxTokens: 1024,
-        ),
-        enableThinking: false,
-      );
+        try {
+          final result = await _engine!.createStructuredJson<Map<String, dynamic>>(
+            messages,
+            output: LlamaStructuredOutput.jsonObject(decoder: (json) => json),
+            params: const GenerationParams(
+              temp: 0.2,
+              topP: 0.6,
+              topK: 40,
+              seed: 42,
+              maxTokens: 1024,
+            ),
+            enableThinking: false,
+          );
+          allSegments.addAll(_decodeSegments(result, totalSec));
+        } catch (_) {
+          // Continue with remaining chunks if one chunk fails to parse/infer.
+        }
+      }
 
-      return _decodeSegments(result, totalSec);
+      onProgress?.call(1.0);
+      return deduplicateSegments(allSegments);
     } catch (_) {
       return const [];
     }
+  }
+
+  /// Splits a formatted multi-line transcript into chunks that fit safely
+  /// within the 2048-token LLM context window alongside system prompt & output.
+  List<String> chunkTranscriptLines(
+    String formattedTranscript, {
+    int maxCharsPerChunk = 2600,
+  }) {
+    final lines = formattedTranscript
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList();
+    if (lines.isEmpty) return const [];
+
+    final chunks = <String>[];
+    final current = StringBuffer();
+    for (final line in lines) {
+      if (current.isNotEmpty && current.length + line.length + 1 > maxCharsPerChunk) {
+        chunks.add(current.toString().trimRight());
+        current.clear();
+      }
+      if (line.length > maxCharsPerChunk) {
+        if (current.isNotEmpty) {
+          chunks.add(current.toString().trimRight());
+          current.clear();
+        }
+        chunks.add(line.substring(0, maxCharsPerChunk));
+      } else {
+        current.writeln(line);
+      }
+    }
+    if (current.isNotEmpty) {
+      chunks.add(current.toString().trimRight());
+    }
+    return chunks;
+  }
+
+  /// Merges segments from multiple chunks, keeping the higher-scored segment
+  /// when two overlap by more than 50% of the shorter clip's duration.
+  List<VideoSegment> deduplicateSegments(List<VideoSegment> segments) {
+    if (segments.length <= 1) return segments;
+
+    final byScore = List<VideoSegment>.from(segments)
+      ..sort((a, b) => b.viralScore.compareTo(a.viralScore));
+
+    final kept = <VideoSegment>[];
+    for (final candidate in byScore) {
+      final candMs = max(1, candidate.clipDuration.inMilliseconds);
+      final overlaps = kept.any((existing) {
+        final overlapStart = max(
+          candidate.startTime.inMilliseconds,
+          existing.startTime.inMilliseconds,
+        );
+        final overlapEnd = min(
+          candidate.endTime.inMilliseconds,
+          existing.endTime.inMilliseconds,
+        );
+        final overlapMs = max(0, overlapEnd - overlapStart);
+        final minLen = min(candMs, max(1, existing.clipDuration.inMilliseconds));
+        return overlapMs / minLen > 0.5;
+      });
+      if (!overlaps) kept.add(candidate);
+    }
+
+    kept.sort((a, b) => a.startTime.compareTo(b.startTime));
+    return [
+      for (var i = 0; i < kept.length; i++)
+        kept[i].copyWith(id: 'seg_${i + 1}'),
+    ];
   }
 
   /// Groups words into timestamped blocks (e.g. `[00:15 - 00:25] Teks...`)
@@ -193,7 +275,7 @@ Total Durasi Video: $totalSeconds detik
 Transkrip Percakapan Bertimestamp:
 $formattedTranscript
 
-Pilih segmen-segmen terbaik (masing-masing 20 s/d 60 detik) untuk dijadikan Shorts/Reels!''';
+Pilih 2 hingga 4 segmen terbaik (masing-masing 20 s/d 60 detik) dari bagian transkrip di atas untuk dijadikan beberapa klip Shorts/Reels!''';
   }
 
   List<VideoSegment> _decodeSegments(Map<String, dynamic> json, int totalSec) {
@@ -232,7 +314,7 @@ Pilih segmen-segmen terbaik (masing-masing 20 s/d 60 detik) untuk dijadikan Shor
       segments.add(
         VideoSegment(
           id: 'seg_${i + 1}',
-          title: title.isNotEmpty ? title : '💡 Highlight Menarik #${i + 1}',
+          title: title.isNotEmpty ? title : 'Highlight Menarik #${i + 1}',
           startTime: Duration(milliseconds: (startSec * 1000).round()),
           endTime: Duration(milliseconds: (endSec * 1000).round()),
           viralScore: double.parse(score.toStringAsFixed(1)),

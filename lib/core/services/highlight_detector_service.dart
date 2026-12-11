@@ -11,7 +11,7 @@ class HighlightDetectorService {
   static const int minClipSeconds = 20;
 
   static int _maxSegmentsFor(int totalSeconds) {
-    return (totalSeconds / 240).ceil().clamp(3, 15);
+    return (totalSeconds / 150).ceil().clamp(3, 15);
   }
 
   /// Partitions the video into proportional Shorts segments (20-60s) and
@@ -57,10 +57,20 @@ class HighlightDetectorService {
     );
     final count = _maxSegmentsFor(totalSeconds);
 
-    var start = 0;
-    var index = 0;
-    while (start + minClipSeconds <= totalSeconds && index < count) {
+    // Spread segments evenly across the entire video duration instead of
+    // clustering them all at the beginning.
+    final maxStart = max(0, totalSeconds - chunk);
+    final effectiveCount = count > 1 && totalSeconds >= count * minClipSeconds
+        ? count
+        : max(1, totalSeconds ~/ max(minClipSeconds, chunk));
+    final step = effectiveCount > 1 && maxStart > 0
+        ? maxStart / (effectiveCount - 1)
+        : 0.0;
+
+    for (var index = 0; index < effectiveCount; index++) {
+      final start = (index * step).round().clamp(0, max(0, totalSeconds - minClipSeconds));
       final end = min(totalSeconds, start + chunk);
+      if (end - start < minClipSeconds && segments.isNotEmpty) continue;
       final segStart = Duration(seconds: start);
       final segEnd = Duration(seconds: end);
 
@@ -71,16 +81,16 @@ class HighlightDetectorService {
       }).map((w) => w.word).toList();
 
       final transcriptText = segmentWords.join(' ').trim();
-      final label = _fallbackLabel(index);
+      final label = _fallbackLabel(segments.length);
 
       segments.add(
         VideoSegment(
-          id: 'seg_${index + 1}',
-          title: '⚡ Segmen Percakapan $label',
+          id: 'seg_${segments.length + 1}',
+          title: 'Segmen Percakapan $label',
           startTime: segStart,
           endTime: segEnd,
           viralScore: double.parse(
-            (92.5 - index * 2.0).clamp(75.0, 99.0).toStringAsFixed(1),
+            (92.5 - segments.length * 1.5).clamp(75.0, 99.0).toStringAsFixed(1),
           ),
           summary: 'Segmen percakapan yang berpotensi engagement tinggi.',
           transcript: transcriptText.isNotEmpty
@@ -88,9 +98,6 @@ class HighlightDetectorService {
               : 'Transkrip otomatis dari Whisper AI.',
         ),
       );
-
-      start = end;
-      index++;
     }
 
     return segments;

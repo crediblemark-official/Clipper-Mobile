@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/providers/clipper_provider.dart';
+import '../../core/providers/clipper_state.dart';
 import '../../core/providers/theme_provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../settings/settings_screen.dart';
@@ -101,7 +102,7 @@ class _ImportScreenState extends ConsumerState<ImportScreen> {
                             child: const Text(
                               'MOBILE',
                               style: TextStyle(
-                                color: Colors.white,
+                                color: Colors.black,
                                 fontSize: 9,
                                 fontWeight: FontWeight.bold,
                                 letterSpacing: 1.2,
@@ -363,7 +364,7 @@ class _AnalysisPipelineView extends StatelessWidget {
     (
       stage: AnalysisStage.gradingLlm,
       title: 'Analisis Highlight LLM Lokal',
-      subtitle: 'Qwen 2.5 menentukan segmen viral, judul & ringkasan',
+      subtitle: 'Qwen 3 menentukan segmen viral, judul & ringkasan',
       icon: Icons.psychology_rounded,
     ),
   ];

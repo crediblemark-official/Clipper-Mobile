@@ -42,11 +42,17 @@ class HistoryScreen extends ConsumerWidget {
               ),
             )
           : ListView.builder(
-              padding: const EdgeInsets.all(16),
+              padding: EdgeInsets.zero,
               itemCount: history.length,
               itemBuilder: (context, index) {
                 final clipPath = history[index];
-                return _ClipItemCard(clipPath: clipPath, index: index);
+                return _ClipItemCard(
+                  clipPath: clipPath,
+                  index: index,
+                  onDelete: () => ref
+                      .read(clipperProvider.notifier)
+                      .deleteRenderedClip(clipPath),
+                );
               },
             ),
     );
@@ -56,8 +62,13 @@ class HistoryScreen extends ConsumerWidget {
 class _ClipItemCard extends StatefulWidget {
   final String clipPath;
   final int index;
+  final VoidCallback onDelete;
 
-  const _ClipItemCard({required this.clipPath, required this.index});
+  const _ClipItemCard({
+    required this.clipPath,
+    required this.index,
+    required this.onDelete,
+  });
 
   @override
   State<_ClipItemCard> createState() => _ClipItemCardState();
@@ -66,12 +77,7 @@ class _ClipItemCard extends StatefulWidget {
 class _ClipItemCardState extends State<_ClipItemCard> {
   VideoPlayerController? _controller;
   bool _isPlaying = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _initController();
-  }
+  bool _isInitializing = false;
 
   @override
   void didUpdateWidget(covariant _ClipItemCard oldWidget) {
@@ -80,22 +86,36 @@ class _ClipItemCardState extends State<_ClipItemCard> {
       _controller?.dispose();
       _controller = null;
       _isPlaying = false;
-      _initController();
+      _isInitializing = false;
     }
   }
 
-  void _initController() {
+  Future<void> _initAndPlay() async {
+    if (_isInitializing) return;
     final file = File(widget.clipPath);
-    if (file.existsSync() && file.lengthSync() > 1024) {
-      _controller = VideoPlayerController.file(file)
-        ..initialize()
-            .then((_) {
-              if (mounted) setState(() {});
-              _controller?.setLooping(true);
-            })
-            .catchError((e) {
-              debugPrint('Gagal memuat player: $e');
-            });
+    if (!file.existsSync() || file.lengthSync() <= 1024) return;
+
+    setState(() => _isInitializing = true);
+    final controller = VideoPlayerController.file(file);
+    try {
+      await controller.initialize();
+      if (!mounted) {
+        await controller.dispose();
+        return;
+      }
+      await controller.setLooping(true);
+      await controller.play();
+      setState(() {
+        _controller = controller;
+        _isPlaying = true;
+        _isInitializing = false;
+      });
+    } catch (e) {
+      await controller.dispose();
+      debugPrint('Gagal memuat player: $e');
+      if (mounted) {
+        setState(() => _isInitializing = false);
+      }
     }
   }
 
@@ -106,7 +126,10 @@ class _ClipItemCardState extends State<_ClipItemCard> {
   }
 
   void _togglePlay() {
-    if (_controller == null || !_controller!.value.isInitialized) return;
+    if (_controller == null || !_controller!.value.isInitialized) {
+      _initAndPlay();
+      return;
+    }
     setState(() {
       if (_controller!.value.isPlaying) {
         _controller!.pause();
@@ -128,18 +151,11 @@ class _ClipItemCardState extends State<_ClipItemCard> {
     final colors = context.appColors;
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 16),
       decoration: BoxDecoration(
         color: colors.surface,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: colors.border),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.06),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        border: Border(
+          bottom: BorderSide(color: colors.border, width: 1),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -147,10 +163,7 @@ class _ClipItemCardState extends State<_ClipItemCard> {
           // Player Video / Thumbnail Area
           Container(
             height: 220,
-            decoration: const BoxDecoration(
-              color: Colors.black,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-            ),
+            color: Colors.black,
             child: Stack(
               alignment: Alignment.center,
               children: [
@@ -166,16 +179,25 @@ class _ClipItemCardState extends State<_ClipItemCard> {
                           color: context.appColors.textSecondary,
                         ),
                       ),
-                IconButton(
-                  iconSize: 56,
-                  icon: Icon(
-                    _isPlaying
-                        ? Icons.pause_circle_filled
-                        : Icons.play_circle_fill,
-                    color: AppTheme.primaryGold,
-                  ),
-                  onPressed: _togglePlay,
-                ),
+                _isInitializing
+                    ? const SizedBox(
+                        width: 40,
+                        height: 40,
+                        child: CircularProgressIndicator(
+                          color: AppTheme.primaryGold,
+                          strokeWidth: 3,
+                        ),
+                      )
+                    : IconButton(
+                        iconSize: 56,
+                        icon: Icon(
+                          _isPlaying
+                              ? Icons.pause_circle_filled
+                              : Icons.play_circle_fill,
+                          color: AppTheme.primaryGold,
+                        ),
+                        onPressed: _togglePlay,
+                      ),
                 Positioned(
                   top: 12,
                   left: 12,
@@ -190,7 +212,7 @@ class _ClipItemCardState extends State<_ClipItemCard> {
                       border: Border.all(color: AppTheme.accentGold),
                     ),
                     child: Text(
-                      '🔥 98.5% Viral Clip #${widget.index + 1}',
+                      'Viral Clip #${widget.index + 1}',
                       style: const TextStyle(
                         color: AppTheme.accentGold,
                         fontSize: 10,
@@ -261,6 +283,70 @@ class _ClipItemCardState extends State<_ClipItemCard> {
                             title: 'Bagikan Klip AI',
                           ),
                         );
+                      },
+                    ),
+                    IconButton(
+                      icon: const Icon(
+                        Icons.delete_outline,
+                        color: Colors.redAccent,
+                      ),
+                      tooltip: 'Hapus Klip',
+                      onPressed: () async {
+                        final confirmed = await showModalBottomSheet<bool>(
+                          context: context,
+                          showDragHandle: true,
+                          builder: (sheetCtx) => SafeArea(
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Text(
+                                    'Hapus Klip?',
+                                    style: Theme.of(
+                                      sheetCtx,
+                                    ).textTheme.titleLarge,
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    'Berkas "$fileName" akan dihapus permanen dari perangkat.',
+                                    style: Theme.of(
+                                      sheetCtx,
+                                    ).textTheme.bodyMedium,
+                                  ),
+                                  const SizedBox(height: 16),
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: OutlinedButton(
+                                          onPressed: () =>
+                                              Navigator.pop(sheetCtx, false),
+                                          child: const Text('Batal'),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: ElevatedButton(
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor: AppTheme.danger,
+                                            foregroundColor: Colors.white,
+                                          ),
+                                          onPressed: () =>
+                                              Navigator.pop(sheetCtx, true),
+                                          child: const Text('Hapus'),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                        if (confirmed == true) {
+                          widget.onDelete();
+                        }
                       },
                     ),
                   ],

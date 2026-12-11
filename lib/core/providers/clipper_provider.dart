@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,122 +14,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../services/whisper_service.dart';
 import '../services/local_llm_service.dart';
 import '../services/face_tracking_service.dart';
+import '../services/project_storage_service.dart';
+import 'clipper_state.dart';
 import 'theme_provider.dart';
-
-/// Pipeline steps surfaced to the UI as a checklist while analyzing a video.
-enum AnalysisStage { idle, transcribing, gradingLlm, done }
-
-class ClipperState {
-  static const Object _unset = Object();
-
-  final VideoSource? currentSource;
-  final File? localVideoFile;
-  final bool isLoading;
-  final String statusMessage;
-  final double downloadProgress;
-  final AnalysisStage analysisStage;
-  final double analysisProgress;
-  final List<WhisperWord> transcribedWords;
-  final List<VideoSegment> segments;
-  final VideoSegment? selectedSegment;
-  final SubtitleStyle subtitleStyle;
-  final bool isRendering;
-  final double renderProgress;
-  final String? lastExportedPath;
-  final List<VideoProject> projects;
-  final List<String> renderedClipsHistory;
-  final String transcribeLang;
-  final String whisperModel;
-  final double? faceTrackXPercent;
-  final String? faceTrackedSegmentId;
-  final bool faceTrackingRunning;
-  final double faceTrackingProgress;
-  final String? faceTrackingWarning;
-
-  ClipperState({
-    this.currentSource,
-    this.localVideoFile,
-    this.isLoading = false,
-    this.statusMessage = '',
-    this.downloadProgress = 0.0,
-    this.analysisStage = AnalysisStage.idle,
-    this.analysisProgress = 0.0,
-    this.transcribedWords = const [],
-    this.segments = const [],
-    this.selectedSegment,
-    this.subtitleStyle = const SubtitleStyle(),
-    this.isRendering = false,
-    this.renderProgress = 0.0,
-    this.lastExportedPath,
-    this.projects = const [],
-    this.renderedClipsHistory = const [],
-    this.transcribeLang = 'auto',
-    this.whisperModel = 'tiny',
-    this.faceTrackXPercent,
-    this.faceTrackedSegmentId,
-    this.faceTrackingRunning = false,
-    this.faceTrackingProgress = 0.0,
-    this.faceTrackingWarning,
-  });
-
-  ClipperState copyWith({
-    VideoSource? currentSource,
-    File? localVideoFile,
-    bool? isLoading,
-    String? statusMessage,
-    double? downloadProgress,
-    AnalysisStage? analysisStage,
-    double? analysisProgress,
-    List<WhisperWord>? transcribedWords,
-    List<VideoSegment>? segments,
-    VideoSegment? selectedSegment,
-    SubtitleStyle? subtitleStyle,
-    bool? isRendering,
-    double? renderProgress,
-    String? lastExportedPath,
-    List<VideoProject>? projects,
-    List<String>? renderedClipsHistory,
-    String? transcribeLang,
-    String? whisperModel,
-    Object? faceTrackXPercent = _unset,
-    Object? faceTrackedSegmentId = _unset,
-    bool? faceTrackingRunning,
-    double? faceTrackingProgress,
-    Object? faceTrackingWarning = _unset,
-  }) {
-    return ClipperState(
-      currentSource: currentSource ?? this.currentSource,
-      localVideoFile: localVideoFile ?? this.localVideoFile,
-      isLoading: isLoading ?? this.isLoading,
-      statusMessage: statusMessage ?? this.statusMessage,
-      downloadProgress: downloadProgress ?? this.downloadProgress,
-      analysisStage: analysisStage ?? this.analysisStage,
-      analysisProgress: analysisProgress ?? this.analysisProgress,
-      transcribedWords: transcribedWords ?? this.transcribedWords,
-      segments: segments ?? this.segments,
-      selectedSegment: selectedSegment ?? this.selectedSegment,
-      subtitleStyle: subtitleStyle ?? this.subtitleStyle,
-      isRendering: isRendering ?? this.isRendering,
-      renderProgress: renderProgress ?? this.renderProgress,
-      lastExportedPath: lastExportedPath ?? this.lastExportedPath,
-      projects: projects ?? this.projects,
-      renderedClipsHistory: renderedClipsHistory ?? this.renderedClipsHistory,
-      transcribeLang: transcribeLang ?? this.transcribeLang,
-      whisperModel: whisperModel ?? this.whisperModel,
-      faceTrackXPercent: identical(faceTrackXPercent, _unset)
-          ? this.faceTrackXPercent
-          : faceTrackXPercent as double?,
-      faceTrackedSegmentId: identical(faceTrackedSegmentId, _unset)
-          ? this.faceTrackedSegmentId
-          : faceTrackedSegmentId as String?,
-      faceTrackingRunning: faceTrackingRunning ?? this.faceTrackingRunning,
-      faceTrackingProgress: faceTrackingProgress ?? this.faceTrackingProgress,
-      faceTrackingWarning: identical(faceTrackingWarning, _unset)
-          ? this.faceTrackingWarning
-          : faceTrackingWarning as String?,
-    );
-  }
-}
 
 class ClipperNotifier extends StateNotifier<ClipperState> {
   final Ref _ref;
@@ -139,34 +25,57 @@ class ClipperNotifier extends StateNotifier<ClipperState> {
   final FFmpegService _ffmpegService = FFmpegService();
   final WhisperService _whisperService = WhisperService();
   final LocalLlmService _llmService = LocalLlmService();
+  final ProjectStorageService _storageService;
   late final FaceTrackingService _faceTrackingService;
+  bool _cancelRequested = false;
 
   static const _transcribeLangKey = 'transcribe_lang';
   static const _whisperModelKey = 'whisper_model';
-  static const _projectsKey = 'projects';
 
   /// Last project list that was written to disk, used to avoid redundant
   /// writes while other fields (progress, status) change constantly.
   List<VideoProject> _lastPersistedProjects = const [];
 
-  ClipperNotifier(this._ref)
-    : super(
+  ClipperNotifier(this._ref, {ProjectStorageService? storageService})
+    : _storageService = storageService ?? ProjectStorageService(),
+      super(
         ClipperState(
           transcribeLang: _restoreTranscribeLang(_ref.read(prefsProvider)),
           whisperModel: _restoreWhisperModel(_ref.read(prefsProvider)),
-          projects: _restoreProjects(_ref.read(prefsProvider)),
         ),
       ) {
-    _lastPersistedProjects = state.projects;
     _faceTrackingService = FaceTrackingService(ffmpegService: _ffmpegService);
+    _initProjectsAsync();
+  }
+
+  Future<void> _initProjectsAsync() async {
+    final prefs = _ref.read(prefsProvider);
+    await _storageService.migrateFromSharedPreferences(prefs);
+    final projects = await _storageService.loadAllProjects();
+    if (!mounted) return;
+    final history = <String>[];
+    final seen = <String>{};
+    for (final project in projects) {
+      for (final path in project.exportedClipPaths.reversed) {
+        if (seen.add(path) && File(path).existsSync()) {
+          history.add(path);
+        }
+      }
+    }
+    _lastPersistedProjects = projects;
+    state = state.copyWith(
+      projects: projects,
+      renderedClipsHistory: history,
+    );
   }
 
   @override
   set state(ClipperState value) {
     super.state = value;
     if (!identical(value.projects, _lastPersistedProjects)) {
+      final previous = _lastPersistedProjects;
       _lastPersistedProjects = value.projects;
-      _persistProjects(value.projects);
+      _syncProjectsToDisk(previous, value.projects);
     }
   }
 
@@ -176,25 +85,22 @@ class ClipperNotifier extends StateNotifier<ClipperState> {
   static String _restoreWhisperModel(SharedPreferences prefs) =>
       prefs.getString(_whisperModelKey) ?? 'tiny';
 
-  static List<VideoProject> _restoreProjects(SharedPreferences prefs) {
-    final raw = prefs.getString(_projectsKey);
-    if (raw == null || raw.isEmpty) return const [];
-    try {
-      final list = jsonDecode(raw) as List<dynamic>;
-      return list
-          .map((e) => VideoProject.fromJson(e as Map<String, dynamic>))
-          .toList();
-    } catch (_) {
-      return const [];
+  Future<void> _syncProjectsToDisk(
+    List<VideoProject> previous,
+    List<VideoProject> next,
+  ) async {
+    final nextIds = next.map((p) => p.id).toSet();
+    for (final oldProj in previous) {
+      if (!nextIds.contains(oldProj.id)) {
+        await _storageService.deleteProject(oldProj.id);
+      }
     }
-  }
-
-  Future<void> _persistProjects(List<VideoProject> projects) async {
-    final prefs = _ref.read(prefsProvider);
-    await prefs.setString(
-      _projectsKey,
-      jsonEncode(projects.map((p) => p.toJson()).toList()),
-    );
+    final prevMap = {for (final p in previous) p.id: p};
+    for (final proj in next) {
+      if (!identical(prevMap[proj.id], proj)) {
+        await _storageService.saveProject(proj);
+      }
+    }
   }
 
   /// Whisper's language code for transcription (`auto`, `id`, `en`, ...),
@@ -242,6 +148,7 @@ class ClipperNotifier extends StateNotifier<ClipperState> {
     } catch (e) {
       state = state.copyWith(
         isLoading: false,
+        analysisStage: AnalysisStage.idle,
         statusMessage: 'Gagal memilih video: $e',
       );
     }
@@ -449,7 +356,7 @@ class ClipperNotifier extends StateNotifier<ClipperState> {
       state = state.copyWith(
         analysisStage: AnalysisStage.gradingLlm,
         analysisProgress: 0.0,
-        statusMessage: 'Menganalisis segmen percakapan dengan LLM lokal (Qwen 2.5)...',
+        statusMessage: 'Menganalisis segmen percakapan dengan LLM lokal (Qwen 3)...',
       );
 
       var llmSegments = <VideoSegment>[];
@@ -472,7 +379,23 @@ class ClipperNotifier extends StateNotifier<ClipperState> {
       }
 
       if (llmSegments.isNotEmpty) {
-        return llmSegments;
+        final minExpected = source.duration.inSeconds >= 120
+            ? (source.duration.inSeconds / 180).ceil().clamp(2, 10)
+            : 1;
+        if (llmSegments.length >= minExpected) {
+          return llmSegments;
+        }
+        // If the local LLM only returned 1 (or too few) segments for a long
+        // video, keep them and fill remaining non-overlapping time slots so
+        // a 10-minute video still produces multiple shorts across the timeline.
+        final fallbackSegments = await _highlightDetector.detectHighlights(
+          source,
+          transcribedWords: words,
+        );
+        return _llmService.deduplicateSegments([
+          ...llmSegments,
+          ...fallbackSegments,
+        ]);
       }
     }
 
@@ -711,6 +634,100 @@ class ClipperNotifier extends StateNotifier<ClipperState> {
     state = state.copyWith(subtitleStyle: style);
   }
 
+  /// Requests cancellation of an ongoing batch render or multi-stage job.
+  void cancelActiveJob() {
+    _cancelRequested = true;
+    state = state.copyWith(statusMessage: 'Membatalkan proses...');
+  }
+
+  /// Adds a new manual segment (30s default, clamped to video duration).
+  void addManualSegment() {
+    final source = state.currentSource;
+    if (source == null) return;
+
+    final totalSec = source.duration.inSeconds;
+    if (totalSec <= 0) return;
+
+    final lastEndSec = state.segments.isNotEmpty
+        ? state.segments.last.endTime.inSeconds
+        : 0;
+    final startSec = lastEndSec + 10 <= totalSec ? lastEndSec : 0;
+    final endSec = (startSec + 30).clamp(1, totalSec);
+    final segId = 'seg_manual_${DateTime.now().millisecondsSinceEpoch}';
+
+    final wordsInRange = state.transcribedWords
+        .where((w) {
+          final s = w.start.inSeconds;
+          return s >= startSec && s <= endSec;
+        })
+        .map((w) => w.word)
+        .join(' ')
+        .trim();
+
+    final newSeg = VideoSegment(
+      id: segId,
+      title: 'Klip Manual #${state.segments.length + 1}',
+      startTime: Duration(seconds: startSec),
+      endTime: Duration(seconds: endSec),
+      viralScore: 90.0,
+      summary: 'Klip manual yang dibuat dari Workspace Editor.',
+      transcript: wordsInRange.isNotEmpty
+          ? wordsInRange
+          : 'Teks subtitle manual.',
+    );
+
+    final updatedList = [...state.segments, newSeg];
+    state = state.copyWith(
+      segments: updatedList,
+      selectedSegment: newSeg,
+      projects: _syncCurrentProjectSegments(updatedList),
+    );
+  }
+
+  /// Updates the transcript text for a segment (used by the subtitle editor).
+  void updateSegmentTranscript(String segmentId, String newTranscript) {
+    final target = state.segments.where((s) => s.id == segmentId).firstOrNull;
+    if (target == null) return;
+    updateSegment(target.copyWith(transcript: newTranscript.trim()));
+  }
+
+  /// Deletes a rendered clip from disk, history, and any referencing project.
+  Future<void> deleteRenderedClip(String path) async {
+    try {
+      final file = File(path);
+      if (await file.exists()) {
+        await file.delete();
+      }
+    } catch (_) {}
+
+    final updatedHistory = state.renderedClipsHistory
+        .where((p) => p != path)
+        .toList();
+    final updatedLastBatch = state.lastExportedPaths
+        .where((p) => p != path)
+        .toList();
+    final updatedProjects = state.projects.map((proj) {
+      if (!proj.exportedClipPaths.contains(path)) return proj;
+      final remaining = proj.exportedClipPaths.where((p) => p != path).toList();
+      return proj.copyWith(
+        exportedClipPaths: remaining,
+        renderedClipsCount: remaining.length,
+        status: remaining.isEmpty
+            ? ClippingStatus.unclipped
+            : ClippingStatus.clipped,
+      );
+    }).toList();
+
+    state = state.copyWith(
+      renderedClipsHistory: updatedHistory,
+      lastExportedPaths: updatedLastBatch,
+      lastExportedPath: state.lastExportedPath == path
+          ? (updatedLastBatch.isNotEmpty ? updatedLastBatch.first : null)
+          : state.lastExportedPath,
+      projects: updatedProjects,
+    );
+  }
+
   /// Renders selected segment to Short format
   Future<bool> renderSelectedSegment() async {
     VideoSegment? segment = state.selectedSegment;
@@ -722,7 +739,7 @@ class ClipperNotifier extends StateNotifier<ClipperState> {
     if (segment == null && state.currentSource != null) {
       segment = VideoSegment(
         id: 'seg_default',
-        title: '💡 Segmen Utama Video',
+        title: 'Segmen Utama Video',
         startTime: Duration.zero,
         endTime: state.currentSource!.duration,
         viralScore: 95.0,
@@ -736,11 +753,13 @@ class ClipperNotifier extends StateNotifier<ClipperState> {
 
     if (segment == null || videoFile == null) return false;
 
+    _cancelRequested = false;
     state = state.copyWith(
       selectedSegment: segment,
       isRendering: true,
       renderProgress: 0.1,
       lastExportedPath: null,
+      lastExportedPaths: const [],
       statusMessage: 'Mulai merender video Shorts...',
     );
 
@@ -765,6 +784,7 @@ class ClipperNotifier extends StateNotifier<ClipperState> {
       isRendering: false,
       renderProgress: 1.0,
       lastExportedPath: outputPath,
+      lastExportedPaths: [outputPath],
       statusMessage: 'Video berhasil diekspor!',
     );
     return true;
@@ -776,15 +796,18 @@ class ClipperNotifier extends StateNotifier<ClipperState> {
     final segments = state.segments;
     if (videoFile == null || segments.isEmpty) return const [];
 
+    _cancelRequested = false;
     state = state.copyWith(
       isRendering: true,
       renderProgress: 0.0,
       lastExportedPath: null,
+      lastExportedPaths: const [],
       statusMessage: 'Mulai merender ${segments.length} segmen...',
     );
 
     final renderedPaths = <String>[];
     for (var i = 0; i < segments.length; i++) {
+      if (_cancelRequested) break;
       state = state.copyWith(
         statusMessage: 'Merender segmen ${i + 1}/${segments.length}...',
         selectedSegment: segments[i],
@@ -806,24 +829,31 @@ class ClipperNotifier extends StateNotifier<ClipperState> {
       isRendering: false,
       renderProgress: 1.0,
       lastExportedPath: renderedPaths.isNotEmpty ? renderedPaths.first : null,
-      statusMessage: renderedPaths.isNotEmpty
+      lastExportedPaths: renderedPaths,
+      statusMessage: _cancelRequested
+          ? 'Render dibatalkan (${renderedPaths.length} klip selesai).'
+          : renderedPaths.isNotEmpty
           ? 'Berhasil render ${renderedPaths.length} dari ${segments.length} segmen!'
           : 'Gagal merender semua segmen.',
     );
     return renderedPaths;
   }
 
-  /// Renders a single segment into a temp MP4 and returns its path,
-  /// or `null` on failure.
+  /// Renders a single segment into a permanent MP4 under app documents
+  /// (`exported_clips/`) and returns its path, or `null` on failure.
   Future<String?> _renderSegmentToFile(
     VideoSegment segment,
     File videoFile, {
     Function(double progress)? onProgress,
   }) async {
     try {
-      final tempDir = await getTemporaryDirectory();
+      final docsDir = await getApplicationDocumentsDirectory();
+      final exportDir = Directory('${docsDir.path}/exported_clips');
+      if (!await exportDir.exists()) {
+        await exportDir.create(recursive: true);
+      }
       final outputPath =
-          '${tempDir.path}/short_${segment.id}_${DateTime.now().millisecondsSinceEpoch}.mp4';
+          '${exportDir.path}/short_${segment.id}_${DateTime.now().millisecondsSinceEpoch}.mp4';
 
       var renderSegment = segment;
       if (segment.faceKeyframes.isEmpty) {
@@ -836,6 +866,7 @@ class ClipperNotifier extends StateNotifier<ClipperState> {
         outputPath: outputPath,
         segment: renderSegment,
         subtitleStyle: state.subtitleStyle,
+        transcribedWords: state.transcribedWords,
         onProgress: onProgress,
       );
 

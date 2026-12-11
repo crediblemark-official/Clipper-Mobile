@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import '../models/video_segment.dart';
 import '../models/subtitle_style.dart';
 import 'crop_filter_builder.dart';
+import 'whisper_service.dart';
 
 class VideoProbeInfo {
   final Duration duration;
@@ -112,28 +113,67 @@ class FFmpegService {
     ].join(',');
   }
 
-  /// Generates a `.srt` subtitle file for the video segment
-  Future<File> generateSrtFile(
+  /// Builds `.srt` subtitle content for [segment].
+  ///
+  /// Uses real word-level timestamps from [transcribedWords] (relative to
+  /// [segment.startTime]) when available, falling back to uniform distribution
+  /// over [segment.transcript] only when no word timestamps overlap the clip.
+  String buildSrtContent(
     VideoSegment segment,
-    SubtitleStyle style,
-  ) async {
-    final tempDir = await getTemporaryDirectory();
-    final srtFile = File('${tempDir.path}/sub_${segment.id}.srt');
+    SubtitleStyle style, {
+    List<WhisperWord> transcribedWords = const [],
+  }) {
+    final buffer = StringBuffer();
+    const wordsPerLine = 4;
+    final clipDuration = segment.clipDuration;
+    final totalDurationMs = max(1, clipDuration.inMilliseconds);
+
+    final segmentWords = transcribedWords
+        .where((w) => w.end > segment.startTime && w.start < segment.endTime)
+        .toList();
+
+    var lineIndex = 1;
+    if (segmentWords.isNotEmpty) {
+      for (var i = 0; i < segmentWords.length; i += wordsPerLine) {
+        final chunk = segmentWords.sublist(
+          i,
+          min(i + wordsPerLine, segmentWords.length),
+        );
+        final text = chunk.map((w) => w.word).join(' ').trim();
+        if (text.isEmpty) continue;
+
+        final rawStartMs = (chunk.first.start - segment.startTime).inMilliseconds;
+        final rawEndMs = (chunk.last.end - segment.startTime).inMilliseconds;
+        final startMs = rawStartMs.clamp(0, totalDurationMs);
+        final endMs = max(startMs + 100, rawEndMs).clamp(startMs, totalDurationMs);
+
+        final startTimeStr = _formatTimestamp(
+          Duration(milliseconds: startMs),
+        ).replaceAll('.', ',');
+        final endTimeStr = _formatTimestamp(
+          Duration(milliseconds: endMs),
+        ).replaceAll('.', ',');
+
+        buffer.writeln('$lineIndex');
+        buffer.writeln('$startTimeStr --> $endTimeStr');
+        buffer.writeln(style.isUppercase ? text.toUpperCase() : text);
+        buffer.writeln();
+
+        lineIndex++;
+      }
+      return buffer.toString();
+    }
 
     final words = segment.transcript
         .trim()
         .split(RegExp(r'\s+'))
         .where((w) => w.isNotEmpty)
         .toList();
-    final StringBuffer buffer = StringBuffer();
 
-    int lineIndex = 1;
-    int wordsPerLine = 4;
-    double totalDurationSeconds =
-        (segment.endTime - segment.startTime).inMilliseconds / 1000.0;
-    double timePerWord = totalDurationSeconds / max(1, words.length);
+    final totalDurationSeconds = totalDurationMs / 1000.0;
+    final timePerWord = totalDurationSeconds / max(1, words.length);
 
-    for (int i = 0; i < words.length; i += wordsPerLine) {
+    for (var i = 0; i < words.length; i += wordsPerLine) {
       final lineWords = words.sublist(i, min(i + wordsPerLine, words.length));
       final text = lineWords.join(' ');
 
@@ -158,7 +198,25 @@ class FFmpegService {
       lineIndex++;
     }
 
-    await srtFile.writeAsString(buffer.toString());
+    return buffer.toString();
+  }
+
+  /// Generates a `.srt` subtitle file for the video segment
+  Future<File> generateSrtFile(
+    VideoSegment segment,
+    SubtitleStyle style, {
+    List<WhisperWord> transcribedWords = const [],
+  }) async {
+    final tempDir = await getTemporaryDirectory();
+    final srtFile = File(
+      '${tempDir.path}/sub_${segment.id}_${DateTime.now().millisecondsSinceEpoch}.srt',
+    );
+    final content = buildSrtContent(
+      segment,
+      style,
+      transcribedWords: transcribedWords,
+    );
+    await srtFile.writeAsString(content);
     return srtFile;
   }
 
@@ -171,6 +229,8 @@ class FFmpegService {
     required int inputHeight,
     double cropXPercent = 0.5,
     bool hasAudio = false,
+    List<WhisperWord> transcribedWords = const [],
+    List<File>? tempFilesToCleanup,
   }) async {
     final startTimeStr = _formatTimestamp(segment.startTime);
     final durationSec =
@@ -184,7 +244,12 @@ class FFmpegService {
 
     String? subtitleFilter;
     if (segment.enableSubtitles) {
-      final srtFile = await generateSrtFile(segment, subtitleStyle);
+      final srtFile = await generateSrtFile(
+        segment,
+        subtitleStyle,
+        transcribedWords: transcribedWords,
+      );
+      tempFilesToCleanup?.add(srtFile);
       final forceStyle = _buildForceStyle(subtitleStyle);
       final escapedSrtPath = srtFile.path
           .replaceAll('\\', '/')
@@ -235,6 +300,7 @@ class FFmpegService {
         '${DateTime.now().millisecondsSinceEpoch}.fgr',
       );
       await graphFile.writeAsString(graph);
+      tempFilesToCleanup?.add(graphFile);
 
       args.addAll(['-filter_complex_script', graphFile.path]);
       args.addAll(['-map', videoLabel]);
@@ -276,36 +342,53 @@ class FFmpegService {
     required String outputPath,
     required VideoSegment segment,
     required SubtitleStyle subtitleStyle,
+    List<WhisperWord> transcribedWords = const [],
     Function(double progress)? onProgress,
   }) async {
+    onProgress?.call(0.1);
     final probe = await probeVideo(inputPath);
-
-    final args = await buildRenderCommand(
-      inputPath: inputPath,
-      outputPath: outputPath,
-      segment: segment,
-      subtitleStyle: subtitleStyle,
-      inputWidth: probe.width,
-      inputHeight: probe.height,
-      cropXPercent: segment.cropXPercent,
-      hasAudio: probe.hasAudio,
-    );
+    final tempFiles = <File>[];
 
     try {
+      onProgress?.call(0.25);
+      final args = await buildRenderCommand(
+        inputPath: inputPath,
+        outputPath: outputPath,
+        segment: segment,
+        subtitleStyle: subtitleStyle,
+        inputWidth: probe.width,
+        inputHeight: probe.height,
+        cropXPercent: segment.cropXPercent,
+        hasAudio: probe.hasAudio,
+        transcribedWords: transcribedWords,
+        tempFilesToCleanup: tempFiles,
+      );
+
+      onProgress?.call(0.35);
       final session = await FFmpegKit.executeWithArguments(args);
       final returnCode = await session.getReturnCode();
 
-      if (ReturnCode.isSuccess(returnCode)) {
-        return true;
+      if (!ReturnCode.isSuccess(returnCode)) {
+        final logs = await session.getAllLogsAsString();
+        debugPrint('[ffmpeg] render failed (rc=$returnCode): $logs');
+        return false;
       }
-    } catch (_) {}
 
-    final outputFile = File(outputPath);
-    if (await outputFile.exists() && (await outputFile.length()) > 1024) {
-      return true;
+      onProgress?.call(0.95);
+      final outputFile = File(outputPath);
+      final ok = await outputFile.exists() && (await outputFile.length()) > 1024;
+      if (ok) onProgress?.call(1.0);
+      return ok;
+    } catch (e, st) {
+      debugPrint('[ffmpeg] executeRender error: $e\n$st');
+      return false;
+    } finally {
+      for (final file in tempFiles) {
+        try {
+          if (await file.exists()) await file.delete();
+        } catch (_) {}
+      }
     }
-
-    return false;
   }
 
   /// Extracts evenly-spaced sample frames (scaled to 480px wide) from the

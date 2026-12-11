@@ -63,12 +63,12 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                       _buildFilterChip('Semua (${projects.length})', 0),
                       const SizedBox(width: 8),
                       _buildFilterChip(
-                        '⚡ Belum Diklip (${projects.where((p) => p.status == ClippingStatus.unclipped).length})',
+                        'Belum Diklip (${projects.where((p) => p.status == ClippingStatus.unclipped).length})',
                         1,
                       ),
                       const SizedBox(width: 8),
                       _buildFilterChip(
-                        '✅ Sudah Diklip (${projects.where((p) => p.status == ClippingStatus.clipped).length})',
+                        'Sudah Diklip (${projects.where((p) => p.status == ClippingStatus.clipped).length})',
                         2,
                       ),
                     ],
@@ -105,7 +105,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     ),
                   )
                 : ListView.builder(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    padding: EdgeInsets.zero,
                     itemCount: filteredProjects.length,
                     itemBuilder: (context, index) {
                       final project = filteredProjects[index];
@@ -135,7 +135,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         color: isSelected ? AppTheme.primaryGold : colors.border,
       ),
       labelStyle: TextStyle(
-        color: isSelected ? Colors.white : colors.textSecondary,
+        color: isSelected ? Colors.black : colors.textSecondary,
         fontSize: 12,
         fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
       ),
@@ -149,27 +149,50 @@ class _ProjectCard extends ConsumerWidget {
   const _ProjectCard({required this.project});
 
   Future<void> _confirmDelete(BuildContext context, WidgetRef ref) async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showModalBottomSheet<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Hapus Proyek?'),
-        content: Text(
-          'Proyek "${project.source.title}" beserta segmen klipnya akan dihapus.',
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Hapus Proyek?',
+                style: Theme.of(sheetContext).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Proyek "${project.source.title}" beserta segmen klipnya akan dihapus.',
+                style: Theme.of(sheetContext).textTheme.bodyMedium,
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(sheetContext, false),
+                      child: const Text('Batal'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppTheme.danger,
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: () => Navigator.pop(sheetContext, true),
+                      child: const Text('Hapus'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Batal'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: AppTheme.danger,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Hapus'),
-          ),
-        ],
       ),
     );
 
@@ -184,24 +207,17 @@ class _ProjectCard extends ConsumerWidget {
     final colors = context.appColors;
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: colors.surface,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: isClipped
-              ? AppTheme.accentGold.withValues(alpha: 0.6)
-              : colors.border,
-          width: isClipped ? 1.5 : 1,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.05),
-            blurRadius: 10,
-            offset: const Offset(0, 3),
+        border: Border(
+          bottom: BorderSide(
+            color: isClipped
+                ? AppTheme.accentGold.withValues(alpha: 0.45)
+                : colors.border,
+            width: 1,
           ),
-        ],
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

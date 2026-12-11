@@ -131,9 +131,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Hapus Model LLM (Qwen 2.5)?'),
+        title: const Text('Hapus Model LLM (Qwen 3)?'),
         content: const Text(
-          'Model akan dihapus dari penyimpanan untuk menghemat ruang disk (~491 MB). Anda dapat mengunduhnya kembali kapan saja.',
+          'Model akan dihapus dari penyimpanan untuk menghemat ruang disk (~400 MB). Anda dapat mengunduhnya kembali kapan saja.',
         ),
         actions: [
           TextButton(
@@ -248,7 +248,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             title: 'Whisper (Transkripsi)',
             description: selectedWhisperKey == 'tiny'
                 ? 'ggml-tiny.bin · ~75 MB · Terbawa di aplikasi, siap pakai offline'
-                : 'ggml-base.bin · ~142 MB · akurasi lebih baik, lebih lambat',
+                : 'ggml-base-q5_1.bin · ~60 MB · akurasi Base lebih hemat ruang',
             icon: Icons.mic_none_rounded,
             status: selectedWhisperKey == 'tiny'
                 ? 'Terbawa di Aplikasi (Siap Pakai)'
@@ -269,9 +269,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           _buildWhisperModelSelector(),
           const SizedBox(height: 12),
           _ModelCard(
-            title: 'Qwen 2.5 (Penilaian LLM)',
+            title: 'Qwen 3 0.6B (Penilaian LLM)',
             description:
-                'qwen2.5-0.5b-instruct-q4_k_m.gguf · ~491 MB · menilai skor '
+                'Qwen3-0.6B-Q4_K_M.gguf · ~400 MB · menilai skor '
                 'viral, judul & ringkasan',
             icon: Icons.psychology_rounded,
             status: _llmDownloading

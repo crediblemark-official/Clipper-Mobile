@@ -100,6 +100,24 @@ void main() {
           expect(seg.clipDuration.inSeconds, lessThanOrEqualTo(60));
         }
       });
+
+      test('10-minute video yields multiple clips spread across full timeline', () async {
+        final source = VideoSource(
+          id: 'src_10m',
+          title: '10-Minute Video',
+          pathOrUrl: '',
+          type: VideoSourceType.local,
+          duration: const Duration(minutes: 10),
+        );
+
+        final segments = await HighlightDetectorService().detectHighlights(source);
+
+        expect(segments.length, greaterThanOrEqualTo(4));
+        expect(segments.last.startTime.inMinutes, greaterThanOrEqualTo(5));
+        for (final seg in segments) {
+          expect(seg.clipDuration.inSeconds, lessThanOrEqualTo(60));
+        }
+      });
     });
   });
 }
