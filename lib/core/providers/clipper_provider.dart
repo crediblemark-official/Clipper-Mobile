@@ -46,9 +46,9 @@ class ClipperNotifier extends StateNotifier<ClipperState> {
   ClipperNotifier(
     this._ref, {
     ProjectStorageService? storageService,
-    FaceTrackingService? faceTrackingService,
+    FaceTrackingService? initialFaceTrackingService,
   }) : _storageService = storageService ?? ProjectStorageService(),
-       _faceTrackingService = faceTrackingService,
+       _faceTrackingService = initialFaceTrackingService,
        super(
          ClipperState(
            transcribeLang: _restoreTranscribeLang(_ref.read(prefsProvider)),
