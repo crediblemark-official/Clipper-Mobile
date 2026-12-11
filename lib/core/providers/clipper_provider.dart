@@ -26,8 +26,15 @@ class ClipperNotifier extends StateNotifier<ClipperState> {
   final WhisperService _whisperService = WhisperService();
   final LocalLlmService _llmService = LocalLlmService();
   final ProjectStorageService _storageService;
-  late final FaceTrackingService _faceTrackingService;
+  FaceTrackingService? _faceTrackingService;
+  late final Future<void> _initFuture;
   bool _cancelRequested = false;
+
+  FaceTrackingService get _faceTracker =>
+      _faceTrackingService ??= FaceTrackingService(ffmpegService: _ffmpegService);
+
+  @visibleForTesting
+  Future<void> get initializationDone => _initFuture;
 
   static const _transcribeLangKey = 'transcribe_lang';
   static const _whisperModelKey = 'whisper_model';
@@ -36,16 +43,19 @@ class ClipperNotifier extends StateNotifier<ClipperState> {
   /// writes while other fields (progress, status) change constantly.
   List<VideoProject> _lastPersistedProjects = const [];
 
-  ClipperNotifier(this._ref, {ProjectStorageService? storageService})
-    : _storageService = storageService ?? ProjectStorageService(),
-      super(
-        ClipperState(
-          transcribeLang: _restoreTranscribeLang(_ref.read(prefsProvider)),
-          whisperModel: _restoreWhisperModel(_ref.read(prefsProvider)),
-        ),
-      ) {
-    _faceTrackingService = FaceTrackingService(ffmpegService: _ffmpegService);
-    _initProjectsAsync();
+  ClipperNotifier(
+    this._ref, {
+    ProjectStorageService? storageService,
+    FaceTrackingService? faceTrackingService,
+  }) : _storageService = storageService ?? ProjectStorageService(),
+       _faceTrackingService = faceTrackingService,
+       super(
+         ClipperState(
+           transcribeLang: _restoreTranscribeLang(_ref.read(prefsProvider)),
+           whisperModel: _restoreWhisperModel(_ref.read(prefsProvider)),
+         ),
+       ) {
+    _initFuture = _initProjectsAsync();
   }
 
   Future<void> _initProjectsAsync() async {
@@ -494,7 +504,7 @@ class ClipperNotifier extends StateNotifier<ClipperState> {
       faceTrackingWarning: null,
     );
     try {
-      final result = await _faceTrackingService.analyzeSegment(
+      final result = await _faceTracker.analyzeSegment(
         inputPath: file.path,
         segment: segment,
         onProgress: (processed, total) {
@@ -906,7 +916,7 @@ class ClipperNotifier extends StateNotifier<ClipperState> {
 
   @override
   void dispose() {
-    _faceTrackingService.dispose();
+    _faceTrackingService?.dispose();
     super.dispose();
   }
 }

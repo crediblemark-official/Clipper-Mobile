@@ -11,6 +11,8 @@ import 'package:clipper_mobile/core/providers/theme_provider.dart';
 import 'package:clipper_mobile/core/services/project_storage_service.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('ClipperNotifier state actions', () {
     late Directory tempDir;
 
@@ -39,6 +41,7 @@ void main() {
       addTearDown(container.dispose);
 
       final notifier = container.read(clipperProvider.notifier);
+      await notifier.initializationDone;
       final project = VideoProject(
         id: 'p1',
         source: VideoSource(
@@ -92,6 +95,7 @@ void main() {
       addTearDown(container.dispose);
 
       final notifier = container.read(clipperProvider.notifier);
+      await notifier.initializationDone;
       notifier.state = notifier.state.copyWith(
         renderedClipsHistory: [clipFile.path],
         lastExportedPaths: [clipFile.path],
