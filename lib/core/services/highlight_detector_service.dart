@@ -68,7 +68,10 @@ class HighlightDetectorService {
         : 0.0;
 
     for (var index = 0; index < effectiveCount; index++) {
-      final start = (index * step).round().clamp(0, max(0, totalSeconds - minClipSeconds));
+      final start = (index * step)
+          .round()
+          .clamp(0, max(0, totalSeconds - minClipSeconds))
+          .toInt();
       final end = min(totalSeconds, start + chunk);
       if (end - start < minClipSeconds && segments.isNotEmpty) continue;
       final segStart = Duration(seconds: start);

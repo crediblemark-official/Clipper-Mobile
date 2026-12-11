@@ -14,14 +14,13 @@ import '../models/video_project.dart';
 class ProjectStorageService {
   static const String legacyPrefsKey = 'projects';
 
-  final Future<Directory> Function()? _baseDirProvider;
+  final Future<Directory> Function()? baseDirProvider;
 
-  ProjectStorageService({Future<Directory> Function()? baseDirProvider})
-    : _baseDirProvider = baseDirProvider;
+  ProjectStorageService({this.baseDirProvider});
 
   Future<Directory> _projectsDir() async {
-    final base = _baseDirProvider != null
-        ? await _baseDirProvider()
+    final base = baseDirProvider != null
+        ? await baseDirProvider!()
         : await getApplicationDocumentsDirectory();
     final dir = Directory(p.join(base.path, 'projects'));
     if (!await dir.exists()) {
